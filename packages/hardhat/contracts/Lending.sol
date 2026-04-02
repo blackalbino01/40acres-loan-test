@@ -13,16 +13,20 @@ error Lending__RepayingFailed();
 error Lending__PositionSafe();
 error Lending__NotLiquidatable();
 error Lending__InsufficientLiquidatorCorn();
+error Lending__GracePeriodNotOver();
 
 contract Lending is Ownable {
     uint256 private constant COLLATERAL_RATIO = 120; // 120% collateralization required
     uint256 private constant LIQUIDATOR_REWARD = 10; // 10% reward for liquidators
+    uint256 private constant GRACE_PERIOD = 24 hours;
+    uint256 private constant HEALTH_FACTOR_THRESHOLD = 1e18; // Health factor threshold of 1.0 for liquidation
 
     Corn private i_corn;
     CornDEX private i_cornDEX;
 
     mapping(address => uint256) public s_userCollateral; // User's collateral balance
     mapping(address => uint256) public s_userBorrowed; // User's borrowed corn balance
+    mapping(address => uint256) public s_atRiskSince; // Timestamp of user first became at risk of liquidation
 
     event CollateralAdded(address indexed user, uint256 indexed amount, uint256 price);
     event CollateralWithdrawn(address indexed user, uint256 indexed amount, uint256 price);
@@ -50,6 +54,7 @@ contract Lending is Ownable {
             revert Lending__InvalidAmount();
         }
         s_userCollateral[msg.sender] += msg.value;
+        _updateRiskStatus(msg.sender);
         emit CollateralAdded(msg.sender, msg.value, i_cornDEX.currentPrice());
     }
 
@@ -68,6 +73,8 @@ contract Lending is Ownable {
         if (s_userBorrowed[msg.sender] > 0) {
             _validatePosition(msg.sender);
         }
+
+        _updateRiskStatus(msg.sender);
         emit CollateralWithdrawn(msg.sender, amount, i_cornDEX.currentPrice());
     }
 
@@ -93,6 +100,54 @@ contract Lending is Ownable {
         }
         uint256 collateralValue = calculateCollateralValue(user);
         return (collateralValue * 1e18) / borrowed;
+    }
+
+    /**
+     * @notice Returns health factor and remaining grace period
+     * @param user The address of the user to check health factor for
+     * @return healthFactor The health factor of the user's position
+     * @return remainingGracePeriod The remaining time in seconds for the grace period, or 0 if the grace period has ended or the position is healthy
+     */
+    function getHealthFactor(address user) public view returns (uint256 healthFactor, uint256 remainingGracePeriod) {
+        uint256 positionRatio = _calculatePositionRatio(user);
+
+        if (positionRatio == type(uint256).max) {
+            return (type(uint256).max, 0);
+        }
+
+        if (positionRatio >= HEALTH_FACTOR_THRESHOLD) {
+            return (positionRatio, 0);
+        }
+
+        uint256 atRiskSince = s_atRiskSince[user];
+        if (atRiskSince == 0) {
+            return (positionRatio, GRACE_PERIOD);
+        }
+
+        uint256 graceEndsAt = atRiskSince + GRACE_PERIOD;
+        if (block.timestamp >= graceEndsAt) {
+            return (positionRatio, 0);
+        }
+
+        remainingGracePeriod = graceEndsAt - block.timestamp;
+    }
+
+    /**
+     * @notice Updates user risk status and manages grace-period start/reset
+     * @param user The address of the user to update risk status for
+     */
+    function _updateRiskStatus(address user) internal {
+        uint256 positionRatio = _calculatePositionRatio(user);
+
+        if (positionRatio < HEALTH_FACTOR_THRESHOLD) {
+            if (s_atRiskSince[user] == 0) {
+                s_atRiskSince[user] = block.timestamp;
+            }
+        } else {
+            if (s_atRiskSince[user] != 0) {
+                s_atRiskSince[user] = 0;
+            }
+        }
     }
 
     /**
@@ -125,6 +180,7 @@ contract Lending is Ownable {
         }
         s_userBorrowed[msg.sender] += borrowAmount;
         _validatePosition(msg.sender);
+        _updateRiskStatus(msg.sender);
         bool success = i_corn.transferFrom(address(this), msg.sender, borrowAmount);
         if (!success) {
             revert Lending__BorrowingFailed();
@@ -141,6 +197,7 @@ contract Lending is Ownable {
             revert Lending__InvalidAmount();
         }
         s_userBorrowed[msg.sender] -= repayAmount;
+        _updateRiskStatus(msg.sender);
         bool success = i_corn.transferFrom(msg.sender, address(this), repayAmount);
         if (!success) {
             revert Lending__RepayingFailed();
@@ -158,6 +215,13 @@ contract Lending is Ownable {
         if (!isLiquidatable(user)) {
             revert Lending__NotLiquidatable();
         }
+
+        _updateRiskStatus(user);
+        (, uint256 remainingGracePeriod) = getHealthFactor(user);
+        if (remainingGracePeriod > 0) {
+            revert Lending__GracePeriodNotOver();
+        }
+
         uint256 userDebt = s_userBorrowed[user];
         if (i_corn.balanceOf(msg.sender) < userDebt) {
             revert Lending__InsufficientLiquidatorCorn();
@@ -171,6 +235,7 @@ contract Lending is Ownable {
         uint256 amountForLiquidator = collateralPurchased + liquidatorReward;
         amountForLiquidator = amountForLiquidator > userCollateral ? userCollateral : amountForLiquidator;
         s_userCollateral[user] = userCollateral - amountForLiquidator;
+        s_atRiskSince[user] = 0;
         (bool sent, ) = payable(msg.sender).call{ value: amountForLiquidator }("");
         require(sent, "Failed to send Ether");
         emit Liquidation(user, msg.sender, amountForLiquidator, userDebt, i_cornDEX.currentPrice());
