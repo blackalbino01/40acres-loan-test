@@ -157,7 +157,7 @@ contract Lending is Ownable {
      */
     function isLiquidatable(address user) public view returns (bool) {
         uint256 positionRatio = _calculatePositionRatio(user);
-        return (positionRatio * 100) < COLLATERAL_RATIO * 1e18;
+        return positionRatio < HEALTH_FACTOR_THRESHOLD;
     }
 
     /**
