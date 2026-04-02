@@ -4,6 +4,7 @@ import BorrowOperations from "./_components/BorrowOperations";
 import CollateralGraph from "./_components/CollateralGraph";
 import CollateralOperations from "./_components/CollateralOperations";
 import PriceActions from "./_components/PriceActions";
+import ProtectionDashboard from "./_components/ProtectionDashboard";
 import TokenActions from "./_components/TokenActions";
 import UserPositionsTable from "./_components/UserPositionsTable";
 import type { NextPage } from "next";
@@ -22,6 +23,7 @@ const Dashboard: NextPage = () => {
               <CollateralOperations />
               <BorrowOperations />
               <TokenActions />
+              <ProtectionDashboard />
             </div>
             <div className="flex flex-col gap-8">
               <UserPositionsTable />
