@@ -160,6 +160,13 @@ contract Lending is Ownable {
         return positionRatio < HEALTH_FACTOR_THRESHOLD;
     }
 
+    function startGracePeriod(address user) public {
+        require(isLiquidatable(user), "Position is not liquidatable");
+        if (s_atRiskSince[user] == 0) {
+            s_atRiskSince[user] = block.timestamp;
+        }
+    }
+
     /**
      * @notice Internal view method that reverts if a user's position is unsafe
      * @param user The address of the user to validate

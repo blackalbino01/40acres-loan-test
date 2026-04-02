@@ -1,10 +1,6 @@
-//
-// This script executes when you run 'yarn test'
-//
-
 import { ethers } from "hardhat";
 import { expect } from "chai";
-import { Corn, CornDEX, Lending } from "../typechain-types";
+import { Corn, CornDEX, Lending, MovePrice, FlashLoanLiquidator } from "../typechain-types";
 import { SignerWithAddress } from "@nomicfoundation/hardhat-ethers/signers";
 
 describe("💳🌽 Over-collateralized Lending Challenge 🤓", function () {
@@ -33,13 +29,9 @@ describe("💳🌽 Over-collateralized Lending Challenge 🤓", function () {
     await cornToken.approve(cornDEX.target, ethers.parseEther("1000000"));
     await cornDEX.init(ethers.parseEther("1000000"), { value: ethers.parseEther("1000") });
 
-    // For SRE Auto-grader - use the the downloaded contract instead of default contract
-    let contractArtifact = "";
-    if (contractAddress) {
-      contractArtifact = `contracts/download-${contractAddress}.sol:Lending`;
-    } else {
-      contractArtifact = "contracts/Lending.sol:Lending";
-    }
+    const contractArtifact = contractAddress
+      ? `contracts/download-${contractAddress}.sol:Lending`
+      : "contracts/Lending.sol:Lending";
 
     const Lending = await ethers.getContractFactory(contractArtifact);
     lending = (await Lending.deploy(cornDEX.target, cornToken.target)) as Lending;
@@ -194,24 +186,20 @@ describe("💳🌽 Over-collateralized Lending Challenge 🤓", function () {
     });
 
     it("Should allow liquidation when position is unsafe", async function () {
-      // drop price of eth so that user1 position is below 1.2
-      await cornDEX.swap(ethers.parseEther("300"), { value: ethers.parseEther("300") });
-      // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-      expect(await lending.isLiquidatable(user1)).to.be.true;
-      // get balance before liquidation
+      await cornDEX.swap(ethers.parseEther("500"), { value: ethers.parseEther("500") });
+      expect(await lending.isLiquidatable(user1)).to.equal(true);
+      await lending.startGracePeriod(user1.address);
+      await ethers.provider.send("evm_increaseTime", [24 * 60 * 60 + 1]);
+      await ethers.provider.send("evm_mine", []);
       const beforeBalance = await ethers.provider.getBalance(user2.address);
       await lending.connect(user2).liquidate(user1.address);
-      // get balance after liquidation
       const afterBalance = await ethers.provider.getBalance(user2.address);
-      // check if user1's borrowed amount is 0
       expect(await lending.s_userBorrowed(user1.address)).to.equal(0);
-      // check if user2's ETH balance increased
       expect(afterBalance).to.be.gt(beforeBalance);
     });
 
     it("Should prevent liquidation of safe positions", async function () {
-      // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-      expect(await lending.isLiquidatable(user1)).to.be.false;
+      expect(await lending.isLiquidatable(user1)).to.equal(false);
       await expect(lending.connect(user2).liquidate(user1.address)).to.be.revertedWithCustomError(
         lending,
         "Lending__NotLiquidatable",
@@ -219,9 +207,11 @@ describe("💳🌽 Over-collateralized Lending Challenge 🤓", function () {
     });
 
     it("Should have enough CORN to liquidate", async function () {
-      await cornDEX.swap(ethers.parseEther("300"), { value: ethers.parseEther("300") });
-      // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-      expect(await lending.isLiquidatable(user1)).to.be.true;
+      await cornDEX.swap(ethers.parseEther("500"), { value: ethers.parseEther("500") });
+      expect(await lending.isLiquidatable(user1)).to.equal(true);
+      await lending.startGracePeriod(user1.address);
+      await ethers.provider.send("evm_increaseTime", [24 * 60 * 60 + 1]);
+      await ethers.provider.send("evm_mine", []);
       await cornToken
         .connect(await ethers.getImpersonatedSigner(owner.address as string))
         .burnFrom(user2.address, borrowAmount / 2n);
@@ -232,8 +222,50 @@ describe("💳🌽 Over-collateralized Lending Challenge 🤓", function () {
     });
 
     it("Should emit appropriate events on liquidation", async function () {
-      await cornDEX.swap(ethers.parseEther("300"), { value: ethers.parseEther("300") });
+      await cornDEX.swap(ethers.parseEther("500"), { value: ethers.parseEther("500") });
+      await lending.startGracePeriod(user1.address);
+      await ethers.provider.send("evm_increaseTime", [24 * 60 * 60 + 1]);
+      await ethers.provider.send("evm_mine", []);
       await expect(lending.connect(user2).liquidate(user1.address)).to.emit(lending, "Liquidation");
+    });
+  });
+
+  describe("Stress Test", function () {
+    it("Should block flash loan liquidation immediately", async function () {
+      await lending.connect(user1).addCollateral({ value: collateralAmount });
+      await lending.connect(user1).borrowCorn(borrowAmount);
+
+      const MovePriceFactory = await ethers.getContractFactory("MovePrice");
+      const movePrice: MovePrice = await MovePriceFactory.deploy(cornDEX.target, cornToken.target);
+      await ethers.provider.send("hardhat_setBalance", [
+        movePrice.target,
+        "0x" + ethers.parseEther("10000").toString(16),
+      ]);
+      await cornToken.mintTo(movePrice.target, ethers.parseEther("1000000"));
+
+      const FlashLoanLiquidatorFactory = await ethers.getContractFactory("FlashLoanLiquidator");
+      const flashLoanLiquidator: FlashLoanLiquidator = await FlashLoanLiquidatorFactory.deploy(
+        lending.target,
+        cornDEX.target,
+        cornToken.target,
+      );
+
+      await cornToken.transferOwnership(lending.target);
+
+      await movePrice.movePrice(ethers.parseEther("500"));
+      expect(await lending.isLiquidatable(user1.address)).to.equal(true);
+
+      await lending.startGracePeriod(user1.address);
+
+      await expect(
+        lending.flashLoan(flashLoanLiquidator.target, borrowAmount, user1.address),
+      ).to.be.revertedWithCustomError(lending, "Lending__GracePeriodNotOver");
+
+      await ethers.provider.send("evm_increaseTime", [25 * 60 * 60]);
+      await ethers.provider.send("evm_mine", []);
+
+      const [, remaining] = await lending.getHealthFactor(user1.address);
+      expect(remaining).to.equal(0n);
     });
   });
 });

@@ -6,14 +6,24 @@ import { useAccount } from "wagmi";
 import { useScaffoldReadContract } from "~~/hooks/scaffold-eth";
 
 const HEALTH_FACTOR_THRESHOLD = 10n ** 18n;
+const UINT256_MAX = 2n ** 256n - 1n;
+
+const formatHealthFactor = (value: bigint): string => {
+  if (value === UINT256_MAX) return "∞";
+  return Number(formatEther(value)).toFixed(3);
+};
 
 const formatCountdown = (seconds: bigint): string => {
-  if (seconds <= 0n) return "0 mins remaining";
-  const totalMinutes = Number(seconds / 60n);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours <= 0) return `${minutes} mins remaining`;
-  return `${hours} hours ${minutes} mins remaining`;
+  if (seconds <= 0n) return "0s remaining";
+  const totalSeconds = Number(seconds);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  parts.push(`${secs}s`);
+  return parts.join(" ") + " remaining";
 };
 
 const ProtectionDashboard = () => {
@@ -79,7 +89,7 @@ const ProtectionDashboard = () => {
         message: "Your collateral is above the risk threshold.",
         tone: "bg-success/15 text-success",
         countdown: "",
-        healthFactorText: Number(formatEther(healthFactorRaw)).toFixed(3),
+        healthFactorText: formatHealthFactor(healthFactorRaw),
       };
     }
 
@@ -89,7 +99,7 @@ const ProtectionDashboard = () => {
         message: "Liquidation is blocked while your grace period is active.",
         tone: "bg-warning/20 text-warning",
         countdown: formatCountdown(graceRemaining),
-        healthFactorText: Number(formatEther(healthFactorRaw)).toFixed(3),
+        healthFactorText: formatHealthFactor(healthFactorRaw),
       };
     }
 
@@ -97,8 +107,8 @@ const ProtectionDashboard = () => {
       badge: "Protection Expired",
       message: "Your grace period has ended. Position can be liquidated.",
       tone: "bg-error/20 text-error",
-      countdown: "0 mins remaining",
-      healthFactorText: Number(formatEther(healthFactorRaw)).toFixed(3),
+      countdown: "0s remaining",
+      healthFactorText: formatHealthFactor(healthFactorRaw),
     };
   }, [address, healthData, now, graceSnapshot]);
 
